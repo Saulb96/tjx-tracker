@@ -318,6 +318,7 @@ table.r{border-collapse:separate;border-spacing:0;width:100%;font-size:12.5px}
 .attrs em.hint{font-style:normal;font-size:10.5px}
 .attrs .fld.wide > .lbl{margin-bottom:2px}
 .mini.p4 td,.mini.p4 th{padding:4px 6px}
+.pdiff{font-size:12px;color:var(--warn);background:var(--warn-soft);border-radius:9px;padding:6px 9px}
 .addf{display:flex;gap:8px}
 .mini{width:100%;border-collapse:collapse;font-size:12px}
 .mini th,.mini td{padding:5px 6px;border-bottom:1px solid var(--grid);text-align:left;white-space:nowrap}
@@ -777,26 +778,40 @@ function poBase(po){ const s = cellStr(po), m = s.match(/^\d{1,3}\s+(\S+)$/); re
 /* TJX prices per style from one report, open and shipped lines together, one entry per PO (number after the prefix).
    Date = latest ship date if anything on the PO shipped, else its start date. Price = the PO's most recent line.
    Reports from before TJX added "$ Price" carry no prices and return nothing.
-   → Map(STYLE → { hi:{ p, po, d }, pos:[{ po, d, p, units, st:"Shipped"|"Open"|"Part shipped" }] newest first }) */
-function tjxPriceHist(snap){
+   older = the last report of each earlier year (newest first), so the history reaches back past this report; a PO already seen in a newer report is not counted again.
+   → Map(STYLE → { hi:{ p, po, d }, pos:[{ po, d, p, units, st:"Shipped"|"Open"|"Part shipped" }] newest first,
+                   lv:[{ p, n, units, from, to, pos:[PO numbers, newest first] }] one per price ever paid, newest first }) */
+function tjxPriceHist(snap, older){
   const T = new Map();
-  const add = (style, po, d, p, q, shipped) => {
-    if (!(p > 0)) return;
-    const k = nk(style), b = poBase(po);
-    let t = T.get(k); if (!t) T.set(k, t = { g:new Map(), hi:null });
-    let g = t.g.get(b); if (!g) t.g.set(b, g = { po:b, sd:"", od:"", p:0, pd:null, units:0, sh:false, op:false });
-    g.units += q;
-    if (shipped){ g.sh = true; if (d > g.sd) g.sd = d; } else { g.op = true; if (d > g.od) g.od = d; }
-    if (g.pd === null || d >= g.pd){ g.pd = d; g.p = p; }
-    if (!t.hi || p > t.hi.p || (p === t.hi.p && d > t.hi.d)) t.hi = { p, po:b, d };
-  };
-  (snap.shipped || []).forEach(l => add(l[4], l[1], l[6] || "", l[8], l[5], true));
-  (snap.open || []).forEach(l => add(l[4], l[1], l[2] || "", l[9], Math.max(0, l[5] - l[7]), false));
+  [snap].concat(older || []).forEach((sn, src) => {
+    const add = (style, po, d, p, q, shipped) => {
+      if (!(p > 0)) return;
+      const k = nk(style), b = poBase(po);
+      let t = T.get(k); if (!t) T.set(k, t = { g:new Map(), hi:null });
+      let g = t.g.get(b); if (!g) t.g.set(b, g = { po:b, src, sd:"", od:"", p:0, pd:null, units:0, sh:false, op:false });
+      if (g.src !== src) return;
+      g.units += q;
+      if (shipped){ g.sh = true; if (d > g.sd) g.sd = d; } else { g.op = true; if (d > g.od) g.od = d; }
+      if (g.pd === null || d >= g.pd){ g.pd = d; g.p = p; }
+      if (!t.hi || p > t.hi.p || (p === t.hi.p && d > t.hi.d)) t.hi = { p, po:b, d };
+    };
+    (sn.shipped || []).forEach(l => add(l[4], l[1], l[6] || "", l[8], l[5], true));
+    (sn.open || []).forEach(l => add(l[4], l[1], l[2] || "", l[9], Math.max(0, l[5] - l[7]), false));
+  });
   const M = new Map();
   T.forEach((t, k) => {
     const pos = [...t.g.values()].map(g => ({ po:g.po, d:g.sd || g.od, p:g.p, units:g.units, st:g.sh && g.op ? "Part shipped" : g.sh ? "Shipped" : "Open" }))
       .sort((a, b) => a.d < b.d ? 1 : a.d > b.d ? -1 : 0);
-    M.set(k, { hi:t.hi, pos });
+    const L = new Map();
+    pos.forEach(x => {
+      const c = Math.round(x.p * 10000);
+      let v = L.get(c); if (!v) L.set(c, v = { p:x.p, n:0, units:0, from:x.d, to:x.d, pos:[] });
+      v.n++; v.units += x.units; v.pos.push(x.po);
+      if (x.d && (!v.from || x.d < v.from)) v.from = x.d;
+      if (x.d > v.to) v.to = x.d;
+    });
+    const lv = [...L.values()].sort((a, b) => a.to < b.to ? 1 : a.to > b.to ? -1 : b.p - a.p);
+    M.set(k, { hi:t.hi, pos, lv });
   });
   return M;
 }
@@ -1390,9 +1405,8 @@ async function stageBest(bs, si, file, buf){
   if (sig[0] !== 0x50 || sig[1] !== 0x4B) throw new Error("Save the Best Sellers file as .xlsx first — the old .xls format can't be filled in");
   if (!(S.inv && S.inv.rows)) throw new Error("Load the inventory export or the TJX info file first — there is no ATS to fill in yet");
   const last = S.index.snaps[S.index.snaps.length - 1];
-  const snap = last ? await getSnap(last.date) : null;
   S.bs = { file:file.name, buf, si, hi:bs.hi, cols:bs.cols, items:bs.items, last:bs.last,
-           prices:snap ? tjxPriceHist(snap) : new Map(), priceDate:last ? last.date : "", note:"", err:false };
+           prices:last ? await fullPriceHist(last.date) : new Map(), priceDate:last ? last.date : "", note:"", err:false };
   S.busy = false;
   renderBest();
 }
@@ -1405,7 +1419,7 @@ function bestPlan(){
   const find = s => { const k = nk(s); if (st[k] || inv[k]) return k; const hit = loose.get(lk(k)); return hit && hit.length === 1 ? hit[0] : k; };
   const line = (k, style, desc) => {
     const iv = inv[k] || null, s = st[k], p = b.prices.get(k);
-    return { k, style, desc:(s && s.desc) || desc || "", ats:iv ? iv[0] : null, units:bsSplit(iv ? iv[0] : 0).n, cost:p && p.hi ? p.hi.p : null, off:!!(s && s.bsx), known:!!(s || iv) };
+    return { k, style, desc:(s && s.desc) || desc || "", ats:iv ? iv[0] : null, units:bsSplit(iv ? iv[0] : 0).n, cost:p && p.hi ? p.hi.p : null, other:offPrices(p).map(v => v.p), off:!!(s && s.bsx), known:!!(s || iv) };
   };
   const used = new Set();
   const tjx = b.items.map(it => { const k = find(it.style); used.add(k); return Object.assign(line(k, it.style, it.desc), { row:it.row, tjxCost:it.cost, retail:it.retail }); });
@@ -1423,6 +1437,7 @@ function renderBest(){
     else if (isTjx && x.ats == null) notes.push("Not in the stock file");
     else if (isTjx && x.ats <= 0) notes.push("No ATS");
     if (x.cost == null && !x.off) notes.push(!isTjx ? "No paid price — cost left blank" : x.tjxCost != null ? "No paid price — TJX's cost kept" : "No paid price");
+    if (x.other.length && !x.off) notes.push("Highest paid — also paid " + x.other.map(fmtMoney).join(", "));
     return "<tr" + (x.off ? ' class="off"' : "") + '><td class="x"><input type="checkbox" class="bsx" data-k="' + esc(x.k) + '" data-s="' + esc(x.style) + '"' + (x.off ? " checked" : "") +
       ' aria-label="Leave ' + esc(x.style) + ' off the report"></td><td><b>' + esc(x.style) + '</b></td><td class="d" title="' + esc(x.desc) + '">' + esc(x.desc) + "</td>" +
       '<td class="n a">' + (x.ats == null ? "" : fmt0(x.ats)) + '</td><td class="n">' + (x.off ? "" : fmt0(sp.tjm)) + '</td><td class="n">' + (x.off ? "" : fmt0(sp.mar)) + "</td>" +
@@ -1668,12 +1683,31 @@ function refreshPhotos(){
 /* ============================== VIEW ================================ */
 function recompute(){
   S.agg = S.cur ? aggregate(S.cur, S.year, S.basis, S.cust) : null;
-  S.tjxP = S.cur ? tjxPriceHist(S.cur) : new Map();
+  const pd = S.cur ? priorDates(S.curDate) : [];
+  S.tjxP = S.cur ? tjxPriceHist(S.cur, pd.filter(d => S.snaps.has(d)).map(d => S.snaps.get(d))) : new Map();
   S.rates = S.cur ? demandRates(S.cur, S.curDate, R().lookback) : new Map();
+  const need = pd.filter(d => !S.snaps.has(d) && !priorBad.has(d));
+  if (need.length) Promise.all(need.map(d => getSnap(d).catch(e => { priorBad.add(d); console.warn("Earlier prices not loaded", d, e); })))
+    .then(() => { if (S.cur && need.some(d => S.snaps.has(d))) refreshAll(); });
+}
+/* A report only holds its own year's POs. The last report of each earlier year carries that year's, so prices paid go back as far as the saved reports do. */
+const priorBad = new Set();
+function priorDates(date){
+  const y = date.slice(0, 4), last = {};
+  S.index.snaps.forEach(s => { const sy = s.date.slice(0, 4); if (sy < y) last[sy] = s.date; });
+  return Object.keys(last).sort().reverse().map(sy => last[sy]);
+}
+async function fullPriceHist(date){
+  const snap = await getSnap(date), older = [];
+  for (const d of priorDates(date)){ try { older.push(await getSnap(d)); } catch(e){ console.warn("Earlier prices not loaded", d, e); } }
+  return tjxPriceHist(snap, older);
 }
 const NODM = { rate:0, rate4:0 };
-/* Highest paid price and the last 4 POs' prices, from the report on screen */
+/* Highest paid price and every price paid, from the report on screen plus the last report of each earlier year */
 const priceOf = k => (S.tjxP && S.tjxP.get(k)) || null;
+const samePrice = (a, b) => Math.round(a * 10000) === Math.round(b * 10000);
+/* POs at a price other than the highest, newest first: [{ p, n, pos }] */
+const offPrices = pi => pi && pi.hi ? pi.lv.filter(v => !samePrice(v.p, pi.hi.p)) : [];
 const fmtDs = iso => iso ? (+iso.slice(5, 7)) + "/" + (+iso.slice(8, 10)) + "/" + iso.slice(2, 4) : "";
 const ST_LBL = { reorder:"Reorder", low:"Low", ok:"OK", idle:"No recent demand", none:"" };
 const chip = st => st === "none" ? "" : '<span class="chip ' + st + '"' + (st === "idle" ? ' title="No TJX orders in the last ' + R().lookback + ' weeks"' : "") + ">" +
@@ -1683,7 +1717,9 @@ const fmtMoney = v => { const n = money(v); return typeof n === "number" ? "$" +
 const fmtRate = v => !v ? "" : v < 10 ? v.toFixed(1) : fmt0(v);
 const KIND = { IN:"In transit", PO:"On PO" };
 const fmtWks = w => w == null ? "" : w <= 0 ? "0" : w >= 99.5 ? "99+" : w.toFixed(1);
-const last4Text = pi => pi ? pi.pos.slice(0, 4).map(x => fmtMoney(x.p) + " · PO " + x.po + " · " + fmtDs(x.d) + (x.st === "Shipped" ? "" : " (" + x.st.toLowerCase() + ")")).join("\n") : "";
+const fmtSpan = v => v.from && v.from !== v.to ? fmtDs(v.from) + "–" + fmtDs(v.to) : fmtDs(v.to);
+const poList = (pos, max) => pos.slice(0, max).join(", ") + (pos.length > max ? " +" + (pos.length - max) + " more" : "");
+const pricesText = pi => pi ? pi.lv.map(v => fmtMoney(v.p) + " · " + v.n + " PO" + (v.n === 1 ? "" : "s") + " · " + fmtSpan(v) + (pi.lv.length > 1 && samePrice(v.p, pi.hi.p) ? " (highest)" : "")).join("\n") : "";
 function trendArrow(dm){
   if (!dm.rate) return "";
   return dm.rate4 > dm.rate * 1.2 ? '<span class="tr up" title="Last 4 weeks ' + fmtRate(dm.rate4) + '/wk">▲</span>'
@@ -2221,7 +2257,7 @@ function renderDrawer(){
   let h = '<div class="dw-hd"><div class="ph dw-ph" id="dwPh"></div><div class="dw-t"><div class="st">' + esc(st.style || k) +
     (isNewStyle(st) ? '<span class="badge new">New</span>' : "") + '</div><div class="d">' + esc(st.desc || "No description yet") + "</div>" +
     '<div class="nums"><span>Shipped ' + S.year + "<b>" + fmt0(a ? a.shipped : 0) + '</b></span><span>Open<b style="color:var(--open)">' + fmt0(a ? a.openAll : 0) +
-    "</b></span><span>Allocated<b>" + fmt0(a ? a.alloc : 0) + "</b></span>" + (pi && pi.pos.length ? '<span title="PO ' + esc(pi.pos[0].po) + " · " + fmtD(pi.pos[0].d) + '">Last paid<b>' + esc(fmtMoney(pi.pos[0].p)) + "</b></span>" : "") + '</div></div><button class="icon" id="dwClose" title="Close (Esc)">✕</button></div><div class="dw-bd">';
+    "</b></span><span>Allocated<b>" + fmt0(a ? a.alloc : 0) + "</b></span>" + (pi && pi.hi ? '<span title="PO ' + esc(pi.hi.po) + " · " + fmtD(pi.hi.d) + '">Highest paid<b>' + esc(fmtMoney(pi.hi.p)) + "</b></span>" : "") + '</div></div><button class="icon" id="dwClose" title="Close (Esc)">✕</button></div><div class="dw-bd">';
   h += '<div class="sec"><span class="lbl">Attributes · saved automatically</span><div class="attrs">';
   FIX.forEach(f => {
     const wide = f[0] === "desc" || f[0] === "notes";
@@ -2230,13 +2266,16 @@ function renderDrawer(){
            (pi && pi.hi ? '<em class="hint">PO ' + esc(pi.hi.po) + " · " + fmtD(pi.hi.d) + "</em>" : "") + "</label>";
       return;
     }
-    if (f[0] === "lpp"){        // Last 4 POs (number after the prefix), open and shipped
-      h += '<div class="fld wide"><span class="lbl">Last 4 paid prices</span>' + (pi && pi.pos.length
-        ? '<table class="mini p4"><thead><tr><th>PO</th><th>Date</th><th>Status</th><th class="n">Units</th><th class="n">Price</th></tr></thead><tbody>' +
-          pi.pos.slice(0, 4).map(x => "<tr><td>" + esc(x.po) + "</td><td>" + fmtD(x.d) + '</td><td class="' + (x.st === "Shipped" ? "" : "hint") + '">' + esc(x.st) + '</td><td class="n">' + fmt0(x.units) +
-            '</td><td class="n"><b>' + esc(fmtMoney(x.p)) + "</b></td></tr>").join("") + "</tbody></table>" +
-          (pi.pos.length > 4 ? '<em class="hint">' + pi.pos.length + " POs in this report</em>" : "")
-        : '<div class="hint">No TJX prices in the ' + fmtD(S.curDate) + " report.</div>") + "</div>";
+    if (f[0] === "lpp"){        // Every price TJX has paid, one line per price (POs counted by the number after the prefix), open and shipped
+      const off = offPrices(pi), nOff = off.reduce((s, v) => s + v.n, 0);
+      h += '<div class="fld wide"><span class="lbl">All prices paid</span>' + (pi && pi.lv.length
+        ? (nOff ? '<div class="pdiff">' + nOff + " of " + pi.pos.length + " POs " + (nOff === 1 ? "is" : "are") + " below the highest price: " +
+            esc(off.map(v => fmtMoney(v.p) + " on PO " + poList(v.pos, 4)).join(" · ")) + "</div>" : "") +
+          '<table class="mini p4"><thead><tr><th class="n">Price</th><th class="n">POs</th><th class="n">Units</th><th>First</th><th>Last</th><th></th></tr></thead><tbody>' +
+          pi.lv.map(v => '<tr title="PO ' + esc(v.pos.join(", ")) + '"><td class="n"><b>' + esc(fmtMoney(v.p)) + '</b></td><td class="n">' + fmt0(v.n) + '</td><td class="n">' + fmt0(v.units) +
+            "</td><td>" + fmtD(v.from) + "</td><td>" + fmtD(v.to) + "</td><td>" + (samePrice(v.p, pi.hi.p) ? '<span class="chip ok">Highest</span>' : "") + "</td></tr>").join("") + "</tbody></table>" +
+          '<em class="hint">' + pi.pos.length + " PO" + (pi.pos.length === 1 ? "" : "s") + " with a price, open and shipped. Hover a line for its PO numbers.</em>"
+        : '<div class="hint">No TJX prices in the saved reports.</div>') + "</div>";
       return;
     }
     h += '<label class="fld' + (wide ? " wide" : "") + '"><span>' + esc(f[1]) + "</span>" + (f[0] === "notes"
@@ -2297,12 +2336,12 @@ function addField(){
 /* ============================== EXPORT ============================== */
 function exportData(rows){
   const cols = periodCols(), custom = S.styles.fields, hasInv = !!(S.inv && S.inv.rows);
-  const hdr = ["Brand","Style","Description","Color","UPC","Case Pack","FOB WH","Highest paid price","Last 4 paid prices","Category","Subcategory"]
+  const hdr = ["Brand","Style","Description","Color","UPC","Case Pack","FOB WH","Highest paid price","All prices paid","Category","Subcategory"]
     .concat(custom.map(f => f.label), cols.map(colName),
             ["Shipped","Open","Total","New this report","Avg/wk"], hasInv ? ["On hand","Incoming","Wks cover","Status","Reorder qty"] : [], ["Reorder note","Notes"]);
   const body = rows.map(r => {
     const st = r.st, a = r.a, cv = r.cv;
-    return [st.brand || "", st.style || r.k, st.desc || "", st.color || "", cellStr(st.upc), st.pack || "", st.fobwh || "", priceOf(r.k) && priceOf(r.k).hi ? priceOf(r.k).hi.p : null, last4Text(priceOf(r.k)), catOf(r), st.subcat || ""]
+    return [st.brand || "", st.style || r.k, st.desc || "", st.color || "", cellStr(st.upc), st.pack || "", st.fobwh || "", priceOf(r.k) && priceOf(r.k).hi ? priceOf(r.k).hi.p : null, pricesText(priceOf(r.k)), catOf(r), st.subcat || ""]
       .concat(custom.map(f => st[f.k] || ""), cols.map(c => { const v = mv(a, c.pis), x = pick(v[0], v[1]); return x || null; }),
               [a && a.shipped || null, a && a.open || null, a && (a.shipped + a.open) || null, r.nu > 0 ? r.nu : null, r.dm.rate ? Math.round(r.dm.rate * 10) / 10 : null],
               hasInv ? [r.inv ? r.inv[0] : null, r.inv ? r.inv[1] : null, cv.wks == null ? null : Math.max(0, Math.round(cv.wks * 10) / 10), ST_LBL[cv.st], cv.need || null] : [],
@@ -2346,7 +2385,7 @@ function saveBlob(blob, name){
 }
 function exportPlain(d, sheet){
   const ws = XLSX.utils.aoa_to_sheet([d.hdr].concat(d.body));
-  ws["!cols"] = d.hdr.map(h => ({ wch:/^(Description|Note|Reorder note|Notes|Last 4 paid prices)$/.test(h) ? 40 : Math.max(9, Math.min(18, String(h).length + 2)) }));
+  ws["!cols"] = d.hdr.map(h => ({ wch:/^(Description|Note|Reorder note|Notes|All prices paid)$/.test(h) ? 40 : Math.max(9, Math.min(18, String(h).length + 2)) }));
   const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, sheet || "TJX Tracker");
   XLSX.writeFile(wb, d.name);
 }
@@ -2379,11 +2418,11 @@ async function writeXlsx(rows, d, sheet){
       c.alignment = { horizontal:"center", vertical:"middle", wrapText:true };
       c.border = { bottom:{ style:"thin", color:{ argb:"FF9FB4C8" } } };
     });
-    const wide = h => /^(Description|Note|Reorder note|Notes|Last 4 paid prices)$/.test(h);
+    const wide = h => /^(Description|Note|Reorder note|Notes|All prices paid)$/.test(h);
     const numCol = d.hdr.map((h, i) => d.body.some(r => typeof r[i] === "number") && h !== "UPC");
     ws.columns.forEach((col, ci) => {
       const h = ci ? d.hdr[ci - 1] : "Picture";
-      col.width = ci === 0 ? 12 : h === "Last 4 paid prices" ? 34 : wide(h) ? 40 : Math.max(10, Math.min(18, String(h).length + 3));
+      col.width = ci === 0 ? 12 : h === "All prices paid" ? 34 : wide(h) ? 40 : Math.max(10, Math.min(18, String(h).length + 3));
     });
     for (let ri = 2; ri <= d.body.length + 1; ri++){
       const row = ws.getRow(ri); row.height = 58;
@@ -2430,9 +2469,9 @@ async function exportReorder(){
   const rows = all.filter(r => cellStr(r.st.rnote)).sort((x, y) => ix.get(x.k) - ix.get(y.k));
   if (!rows.length) return;
   const d = {
-    hdr:["Style","Description","Color","UPC","Case Pack","Category","Subcategory","Highest paid price","Last 4 paid prices","Avg/wk","On hand","Incoming","Wks cover","Status","Reorder qty","Note"],
+    hdr:["Style","Description","Color","UPC","Case Pack","Category","Subcategory","Highest paid price","All prices paid","Avg/wk","On hand","Incoming","Wks cover","Status","Reorder qty","Note"],
     body:rows.map(r => { const st = r.st, cv = r.cv, pi = priceOf(r.k); return [st.style || r.k, st.desc || "", st.color || "", cellStr(st.upc), st.pack || "", catOf(r), st.subcat || "",
-      pi && pi.hi ? pi.hi.p : null, last4Text(pi),
+      pi && pi.hi ? pi.hi.p : null, pricesText(pi),
       r.dm.rate ? Math.round(r.dm.rate * 10) / 10 : null, r.inv ? r.inv[0] : null, r.inv ? r.inv[1] : null,
       cv.wks == null ? null : Math.max(0, Math.round(cv.wks * 10) / 10), ST_LBL[cv.st], cv.need || null, st.rnote]; }),
     name:"TJX_Reorder_" + isoToday() + ".xlsx"
