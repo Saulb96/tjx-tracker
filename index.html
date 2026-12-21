@@ -483,6 +483,18 @@ function headerRow(rows, must){
   }
   return -1;
 }
+/* The style number's column is "Style" on our own sheets and "Item Code" on the ERP's ATS report */
+const STYLE_HDR = /^(style(\s*(#|no\.?|number|code))?|item(\s*(#|no\.?|number|code))?)$/;
+function styleRow(rows){
+  for (let i = 0; i < Math.min(rows.length, 8); i++) if ((rows[i] || []).some(c => STYLE_HDR.test(normHdr(c)))) return i;
+  return -1;
+}
+function styleCol(h){
+  const H = h.map(normHdr);
+  let i = H.indexOf("style");
+  if (i < 0) i = H.findIndex(x => STYLE_HDR.test(x));
+  return i >= 0 ? i : H.findIndex(x => /^style/.test(x));
+}
 /* TJX Open Sales Order & Invoice report → { open:[[cust,po,start,cancel,style,ord,alc,shp,wh]], shipped:[[cust,po,start,cancel,style,qty,ship,wh]] } */
 /* Which kind of TJX sheet a header row is: open orders (QTYORD) or shipped/invoiced lines (Ship Date + QTY). */
 function tjxKind(h){
@@ -532,10 +544,10 @@ function parseReport(wb, X){
 function sumList(v){ return typeof v === "number" ? v : cellStr(v).split(/,\s+|;/).reduce((a, x) => a + num(x), 0); }
 /* ERP inventory export (sheet "Report") → { STYLE: [ats, inProd, inProdRaw, category] }; first row per style wins (matches the old XLOOKUP) */
 function parseInventory(rows){
-  const hi = headerRow(rows, "style");
+  const hi = styleRow(rows);
   const h = rows[hi].map(cellStr);
   const f = re => h.findIndex(x => re.test(x));
-  const cs = findCol(h, ["Style"]), ca = f(/^ats/i), cp = f(/backlog|^in\s*prod/i), cc = f(/^category$/i);
+  const cs = styleCol(h), ca = f(/^ats|^at\s*ship/i), cp = f(/backlog|^in\s*prod/i), cc = f(/^category$/i);
   if (ca < 0) throw new Error('No "ATS" column in inventory export');
   const map = {};
   for (let i = hi + 1; i < rows.length; i++){
@@ -546,7 +558,7 @@ function parseInventory(rows){
   }
   return map;
 }
-const ATTR_RX = { brand:/^brand$/i, desc:/^desc/i, color:/^colou?r$/i, upc:/^upc/i, pack:/case\s*pack|^outer|^inner/i, fobwh:/^fob\s*wh/i, price:/price/i, cat:/^category$/i, subcat:/^sub\s*-?\s*categ/i };
+const ATTR_RX = { brand:/^brand$/i, desc:/^desc|^(item|style)\s*desc/i, color:/^colou?r$/i, upc:/^upc/i, pack:/case\s*pack|^outer|^inner/i, fobwh:/^fob\s*wh/i, price:/price/i, cat:/^category$/i, subcat:/^sub\s*-?\s*categ/i };
 const LOT_RX = /^(\d{4})-(\d{1,2})-(\d{1,2})\s*\((PO|IN)\)\s*:\s*(-?[\d,]+)$/i;
 /* "9/26/2026 IN +36,528 · 10/14/2026 PO +1,200" → [["2026-09-26","IN",36528], …] */
 function parseSched(v){
@@ -554,11 +566,11 @@ function parseSched(v){
   while ((m = re.exec(cellStr(v)))) out.push([m[3] + "-" + p2(m[1]) + "-" + p2(m[2]), m[4].toUpperCase(), num(m[5])]);
   return out;
 }
-/* Any sheet with a Style column → [{style, sheetRow, vals}] + picture column (1-based) */
+/* Any sheet with a Style (or Item Code) column → [{style, sheetRow, vals}] + picture column (1-based) */
 function parseStyleSheet(rows, r0, isFormula, info){
-  const hi = headerRow(rows, "style");
+  const hi = styleRow(rows);
   const h = rows[hi].map(cellStr);
-  const cs = h.findIndex(x => /^style/i.test(x));
+  const cs = styleCol(h);
   const cols = {};
   Object.keys(ATTR_RX).forEach(k => { const i = h.findIndex(x => ATTR_RX[k].test(x)); if (i >= 0) cols[k] = i; });
   const pic = h.findIndex(x => /^(pic|image|photo)/i.test(x));
@@ -1205,7 +1217,7 @@ async function onFile(file){
       const ws = wb.Sheets[names[i]];
       if (!ws || !ws["!ref"]) continue;
       const rows = XLSX.utils.sheet_to_json(ws, { header:1, raw:true, defval:null, blankrows:true });
-      const hi = headerRow(rows, "style");
+      const hi = styleRow(rows);
       if (hi < 0) continue;
       const r0 = XLSX.utils.decode_range(ws["!ref"]).s.r;
       const hdr = rows[hi].map(cellStr);
@@ -1213,7 +1225,7 @@ async function onFile(file){
       if (hasAts && !hasSub && hdr.some(x => /backlog/i.test(x))) return await importInventory(rows, r0, file, buf, i);
       return await importStyles(ws, rows, r0, file, buf, i, hasAts && (hasSub || hdr.some(x => /total\s*in\s*prod/i.test(x))));
     }
-    throw new Error("Not recognised. Expected the TJX report (Open Orders + Shipped sheets), the TJX Best Sellers file (Vendor Style, Total units), the inventory export (Style, ATS, Import PO Backlog) or a sheet with a Style column.");
+    throw new Error("Not recognised. Expected the TJX report (Open Orders + Shipped sheets), the TJX Best Sellers file (Vendor Style, Total units), the inventory export (Style, ATS, Import PO Backlog) or a sheet with a Style or Item Code column.");
   } catch(e){ console.error(e); done("err", file.name + " — " + errMsg(e)); }
 }
 function stageReport(p, fileName){
@@ -1320,7 +1332,7 @@ async function importInventory(rows, r0, file, buf, si){
   await writeJson(PATHS.inv, inv, null);
   S.inv = inv; refreshAll();
   // pictures in the export: only for tracked styles that have none yet
-  const hi = headerRow(rows, "style"), cs = findCol(rows[hi].map(cellStr), ["Style"]), byRow = new Map();
+  const hi = styleRow(rows), cs = styleCol(rows[hi].map(cellStr)), byRow = new Map();
   rows.forEach((r, i) => { if (i > hi && r){ const s = cellStr(r[cs]); if (s && S.styles.styles[nk(s)]) byRow.set(r0 + i + 1, s); } });
   const up = await importPictures(buf, si, byRow, 0);
   done("ok", "Inventory from " + fmtD(inv.date) + " loaded — " + fmt0(n) + " styles" + (up ? ", " + up + " pictures added" : "") + ".");
