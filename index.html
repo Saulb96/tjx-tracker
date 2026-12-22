@@ -2050,7 +2050,7 @@ function sections(hasInv, RR, basisTxt){
     { g:"gd", cls:"sply", band:hasInv ? "Supply" : "Demand", short:hasInv ? "Supply" : "Demand", cols:[
       { h:"Avg/wk", t:"Average weekly TJX units over the last " + RR.lookback + " weeks (start date, all customers). ▲▼ = last 4 weeks running 20% above / below.",
         td:r => [fmtRate(r.dm.rate) + trendArrow(r.dm)], tot:T => fmtRate(T.R) } ].concat(hasInv ? [
-      { h:"ATS", t:"Available to ship, from the ATS report — already net of open orders, so it can go negative · " + fmtD(S.inv.date), td:r => [r.inv ? fmt0(r.inv[0]) : "", r.inv && r.inv[0] < 0 ? "neg" : ""], tot:T => fmt0(T.A) },
+      { h:"ATS", t:"Available to ship, from the ATS report — already net of open orders, so it can go negative · " + fmtD(S.inv.date), al:"center", td:r => [r.inv ? fmt0(r.inv[0]) : "", r.inv && r.inv[0] < 0 ? "ctr neg" : "ctr"], tot:T => fmt0(T.A) },
       { h:"Incoming", t:"Total in production · " + fmtD(S.inv.date), td:r => [r.inv && r.inv[1] ? fmt0(r.inv[1]) : "", "", r.inv && r.inv[2] ? "Backlog: " + r.inv[2] : ""], tot:T => fmt0(T.I) } ] : []) }
   ];
   if (hasInv) G.push({ g:"gs", cls:"sup", band:"Reorder", short:"Reorder", cols:[
