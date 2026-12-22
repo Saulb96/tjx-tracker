@@ -361,7 +361,7 @@ table.r{border-collapse:separate;border-spacing:0;width:100%;font-size:12.5px}
           <div class="drop" id="drop" tabindex="0" role="button" aria-label="Import a file">
             <span class="arrow">⬆</span>
             <span><b>Drop a file or click to choose</b>
-              <span class="hint">TJX weekly report · TJX Best Sellers file · TJX info file (category, on hand, incoming) · ERP inventory export · style workbook</span></span>
+              <span class="hint">TJX weekly report · TJX Best Sellers file · TJX info file (category, ATS, incoming) · ERP inventory export · style workbook</span></span>
           </div>
           <div class="asof">
             <label class="fld"><span>Report</span><select id="asOf" class="sm"></select></label>
@@ -1338,7 +1338,7 @@ async function importInventory(rows, r0, file, buf, si){
   done("ok", "Inventory from " + fmtD(inv.date) + " loaded — " + fmt0(n) + " styles" + (up ? ", " + up + " pictures added" : "") + ".");
 }
 /* Style workbook (old tracker) or TJX info file. Attributes fill EMPTY fields only.
-   Info file (Style + ATS + Subcategory / Total In Production): on hand + incoming replace per style; blank cells keep the old value. */
+   Info file (Style + ATS + Subcategory / Total In Production): ATS + incoming replace per style; blank cells keep the old value. */
 async function importStyles(ws, rows, r0, file, buf, si, info){
   const isF = info ? null : (i, c) => { const cell = ws[XLSX.utils.encode_cell({ r:r0 + i, c })]; return !!(cell && cell.f); };
   const ps = parseStyleSheet(rows, r0, isF, info);
@@ -1354,7 +1354,7 @@ async function importStyles(ws, rows, r0, file, buf, si, info){
   setBusy("Saving attributes…");
   await flushStyles();
   if (info && ps.items.some(it => it.inv && (it.inv[0] != null || it.inv[1] != null))){
-    setBusy("Updating on hand and incoming…");
+    setBusy("Updating ATS and incoming…");
     const fr = await readJson(PATHS.inv);
     const base = (fr && fr.data && fr.data.rows) || (S.inv && S.inv.rows) || {};
     ps.items.forEach(it => {
@@ -1372,7 +1372,7 @@ async function importStyles(ws, rows, r0, file, buf, si, info){
   const byRow = new Map(ps.items.map(x => [x.sheetRow, x.style]));
   const up = await importPictures(buf, si, byRow, ps.picCol);
   done("ok", file.name + ": " + ps.items.length + " rows read, " + added + " styles added, " + filled + " empty attributes filled" +
-    (info ? ", on hand / incoming updated for " + invN + " styles" + (evN ? " (" + fmt0(evN) + " dated deliveries)" : "") : "") + (priced ? ", " + priced + " last paid prices updated" : "") + (up ? ", " + up + " pictures uploaded" : "") +
+    (info ? ", ATS / incoming updated for " + invN + " styles" + (evN ? " (" + fmt0(evN) + " dated deliveries)" : "") : "") + (priced ? ", " + priced + " last paid prices updated" : "") + (up ? ", " + up + " pictures uploaded" : "") +
     ". Existing attributes and pictures were left alone.");
 }
 async function importPictures(buf, si, byRow, picCol){
@@ -2050,11 +2050,11 @@ function sections(hasInv, RR, basisTxt){
     { g:"gd", cls:"sply", band:hasInv ? "Supply" : "Demand", short:hasInv ? "Supply" : "Demand", cols:[
       { h:"Avg/wk", t:"Average weekly TJX units over the last " + RR.lookback + " weeks (start date, all customers). ▲▼ = last 4 weeks running 20% above / below.",
         td:r => [fmtRate(r.dm.rate) + trendArrow(r.dm)], tot:T => fmtRate(T.R) } ].concat(hasInv ? [
-      { h:"On hand", t:"ATS from WH — already net of open orders · " + fmtD(S.inv.date), td:r => [r.inv ? fmt0(r.inv[0]) : "", r.inv && r.inv[0] < 0 ? "neg" : ""], tot:T => fmt0(T.A) },
+      { h:"ATS", t:"Available to ship, from the ATS report — already net of open orders, so it can go negative · " + fmtD(S.inv.date), td:r => [r.inv ? fmt0(r.inv[0]) : "", r.inv && r.inv[0] < 0 ? "neg" : ""], tot:T => fmt0(T.A) },
       { h:"Incoming", t:"Total in production · " + fmtD(S.inv.date), td:r => [r.inv && r.inv[1] ? fmt0(r.inv[1]) : "", "", r.inv && r.inv[2] ? "Backlog: " + r.inv[2] : ""], tot:T => fmt0(T.I) } ] : []) }
   ];
   if (hasInv) G.push({ g:"gs", cls:"sup", band:"Reorder", short:"Reorder", cols:[
-      { h:"Wks cover", t:"(On hand + incoming) ÷ Avg/wk", td:r => [fmtWks(r.cv.wks)], tot:() => "" },
+      { h:"Wks cover", t:"(ATS + incoming) ÷ Avg/wk", td:r => [fmtWks(r.cv.wks)], tot:() => "" },
       { h:"Status", t:"Reorder under " + RR.reorder + " wks · Low under " + RR.low + " wks", al:"center", txt:true, td:r => [chip(r.cv.st), "ctr"], tot:T => T.nRe ? T.nRe + " to reorder" : "" },
       { h:"Reorder qty", t:"Units to bring cover up to " + RR.low + " weeks", td:r => [r.cv.need ? fmt0(r.cv.need) : ""], tot:T => T.Q ? fmt0(T.Q) : "" },
       { h:"Note", t:"Notes for the next reorder. Reorder exports every style with a note, then clears them.", al:"left", txt:true, id:"ntTot",
@@ -2113,7 +2113,7 @@ function renderKpis(){
     k("Open orders", fmt0(opAll), "open", "<b>" + fmt0(al) + "</b> allocated · " + fmt0(lines) + " lines") +
     k("New orders this report", e && e.newU >= 0 ? fmt0(e.newU) : "—", "", e && e.newU >= 0 ? newStyles + " styles" + custNote : "Baseline — tracked from the next report") +
     k("Styles tracked", fmt0(all.length), "", "<b>" + newSt + "</b> new · <b>" + missing + "</b> missing details") +
-    k("Needs reorder", S.inv ? fmt0(nRe) : "—", nRe ? "bad" : "", S.inv ? "<b>" + nLow + "</b> low · cover under " + R().reorder + " wks · stock " + fmtD(S.inv.date) : "Drop the TJX info file to add on hand / incoming");
+    k("Needs reorder", S.inv ? fmt0(nRe) : "—", nRe ? "bad" : "", S.inv ? "<b>" + nLow + "</b> low · cover under " + R().reorder + " wks · stock " + fmtD(S.inv.date) : "Drop the TJX info file to add ATS / incoming");
 }
 function niceStep(v){ const e = Math.pow(10, Math.floor(Math.log10(v))), f = v / e; return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10) * e; }
 function barSvg(sh, op, labels, ticks, today, W, H){
@@ -2218,10 +2218,10 @@ function renderRules(){
   $("#rulesBtn").classList.toggle("on", S.rulesOpen);
   if (!S.rulesOpen) return;
   const n = (k, v) => '<input type="number" min="1" max="104" step="1" class="sm" data-rule="' + k + '" value="' + v + '">';
-  box.innerHTML = "<span>Reorder when on hand + incoming covers less than " + n("reorder", RR.reorder) + " weeks</span>" +
+  box.innerHTML = "<span>Reorder when ATS + incoming covers less than " + n("reorder", RR.reorder) + " weeks</span>" +
     "<span>Low under " + n("low", RR.low) + " weeks</span>" +
     "<span>Trend = average of the last " + n("lookback", RR.lookback) + " weeks of TJX orders</span>" +
-    '<span class="hint">Shared with everyone. Reorder qty brings cover up to the Low line. On hand (ATS) is already net of open orders.</span>';
+    '<span class="hint">Shared with everyone. Reorder qty brings cover up to the Low line. ATS is already net of open orders.</span>';
 }
 let ruleTimer = 0;
 function setRule(k, v){
@@ -2299,7 +2299,7 @@ function renderDrawer(){
   const dm = S.rates.get(k) || NODM, cv = coverage(inv, dm.rate, R());
   const ev = inv && Array.isArray(inv[4]) ? inv[4].slice().sort((x, y) => x[0] < y[0] ? -1 : x[0] > y[0] ? 1 : 0) : [];
   h += '<div class="sec"><span class="lbl">Supply' + (S.inv ? " · " + fmtD(S.inv.date) : "") + "</span>" + (inv
-    ? '<div class="inv"><span>On hand<b class="' + (inv[0] < 0 ? "neg" : "") + '">' + fmt0(inv[0]) + "</b></span><span>Incoming<b>" + fmt0(inv[1]) + "</b></span>" +
+    ? '<div class="inv"><span>ATS<b class="' + (inv[0] < 0 ? "neg" : "") + '">' + fmt0(inv[0]) + "</b></span><span>Incoming<b>" + fmt0(inv[1]) + "</b></span>" +
       "<span>Avg/wk<b>" + (fmtRate(dm.rate) || "0") + "</b></span><span>Wks cover<b>" + (fmtWks(cv.wks) || "—") + "</b></span></div>" +
       '<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">' + chip(cv.st) +
       (cv.need ? '<span class="hint">About <b>' + fmt0(cv.need) + "</b> units brings cover to " + R().low + " weeks</span>" : "") +
@@ -2308,7 +2308,7 @@ function renderDrawer(){
       (ev.length ? '<table class="mini"><thead><tr><th>Arrives</th><th>Type</th><th class="n">Units</th><th></th></tr></thead><tbody>' +
         ev.map(e => "<tr><td>" + fmtD(e[0]) + "</td><td>" + (KIND[e[1]] || e[1]) + '</td><td class="n">' + fmt0(e[2]) + "</td><td>" +
           (S.inv.date && e[0] < S.inv.date ? '<span class="neg">Overdue</span>' : "") + "</td></tr>").join("") + "</tbody></table>" : "")
-    : '<div class="hint">' + (S.inv ? "Not in the latest stock file." : "Drop the TJX info file to show on hand, incoming and reorder status.") + "</div>") + "</div>";
+    : '<div class="hint">' + (S.inv ? "Not in the latest stock file." : "Drop the TJX info file to show ATS, incoming and reorder status.") + "</div>") + "</div>";
   h += '<div class="sec"><span class="lbl">TJX Best Sellers report</span><label class="dw-chk"><input type="checkbox" id="dwBsx"' + (st.bsx ? " checked" : "") +
     '>✕ Leave this style off the report</label></div>';
   if (a) h += '<div class="sec"><span class="lbl">By week · ' + S.year + (S.cust === "All" ? "" : " · " + esc(S.cust)) + '</span><div class="chart" style="padding:0">' +
@@ -2350,7 +2350,7 @@ function exportData(rows){
   const cols = periodCols(), custom = S.styles.fields, hasInv = !!(S.inv && S.inv.rows);
   const hdr = ["Brand","Style","Description","Color","UPC","Case Pack","FOB WH","Highest paid price","All prices paid","Category","Subcategory"]
     .concat(custom.map(f => f.label), cols.map(colName),
-            ["Shipped","Open","Total","New this report","Avg/wk"], hasInv ? ["On hand","Incoming","Wks cover","Status","Reorder qty"] : [], ["Reorder note","Notes"]);
+            ["Shipped","Open","Total","New this report","Avg/wk"], hasInv ? ["ATS","Incoming","Wks cover","Status","Reorder qty"] : [], ["Reorder note","Notes"]);
   const body = rows.map(r => {
     const st = r.st, a = r.a, cv = r.cv;
     return [st.brand || "", st.style || r.k, st.desc || "", st.color || "", cellStr(st.upc), st.pack || "", st.fobwh || "", priceOf(r.k) && priceOf(r.k).hi ? priceOf(r.k).hi.p : null, pricesText(priceOf(r.k)), catOf(r), st.subcat || ""]
@@ -2481,7 +2481,7 @@ async function exportReorder(){
   const rows = all.filter(r => cellStr(r.st.rnote)).sort((x, y) => ix.get(x.k) - ix.get(y.k));
   if (!rows.length) return;
   const d = {
-    hdr:["Style","Description","Color","UPC","Case Pack","Category","Subcategory","Highest paid price","All prices paid","Avg/wk","On hand","Incoming","Wks cover","Status","Reorder qty","Note"],
+    hdr:["Style","Description","Color","UPC","Case Pack","Category","Subcategory","Highest paid price","All prices paid","Avg/wk","ATS","Incoming","Wks cover","Status","Reorder qty","Note"],
     body:rows.map(r => { const st = r.st, cv = r.cv, pi = priceOf(r.k); return [st.style || r.k, st.desc || "", st.color || "", cellStr(st.upc), st.pack || "", catOf(r), st.subcat || "",
       pi && pi.hi ? pi.hi.p : null, pricesText(pi),
       r.dm.rate ? Math.round(r.dm.rate * 10) / 10 : null, r.inv ? r.inv[0] : null, r.inv ? r.inv[1] : null,
